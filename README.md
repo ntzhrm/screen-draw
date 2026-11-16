@@ -70,4 +70,4 @@ macOS（需要苹果命令行工具）：
 bash mac/build.sh
 ```
 
-推送 `v` 开头的标签时，GitHub Actions 会自动编译两个版本并发布到 Releases。
+发布新版本：在仓库的 Actions 页面手动运行 `release`，填上版本号（如 `v1.0.1`），或者推送 `v` 开头的标签；GitHub Actions 会自动编译两个版本并发布到 Releases。

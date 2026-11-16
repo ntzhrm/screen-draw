@@ -1,10 +1,17 @@
 name: release
 
-# 推送 v 开头的标签（如 v1.0.0）时：编译 Windows 版与 macOS 版，并发布到 Releases。
+# 编译 Windows 版与 macOS 版，并发布到 Releases。两种触发方式：
+# - 推送 v 开头的标签（如 v1.0.0）；
+# - 在 Actions 页面手动运行，填上版本号（如 v1.0.0）；不填只编译、不发布。
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      version:
+        description: "要发布的版本号（如 v1.0.0）；留空只编译不发布"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -35,7 +42,7 @@ jobs:
           path: dist/ScreenDraw-mac.zip
 
   release:
-    if: startsWith(github.ref, 'refs/tags/')
+    if: startsWith(github.ref, 'refs/tags/') || inputs.version != ''
     needs: [windows, mac]
     runs-on: ubuntu-latest
     steps:
@@ -46,10 +53,12 @@ jobs:
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version || github.ref_name }}
         run: |
-          gh release create "$GITHUB_REF_NAME" \
+          gh release create "$VERSION" \
             out/windows/ScreenDraw-windows.exe \
             out/mac/ScreenDraw-mac.zip \
             --repo "$GITHUB_REPOSITORY" \
-            --title "ScreenDraw $GITHUB_REF_NAME" \
+            --target "$GITHUB_SHA" \
+            --title "ScreenDraw $VERSION" \
             --notes-file RELEASE_NOTES.md
