@@ -1,0 +1,55 @@
+name: release
+
+# 推送 v 开头的标签（如 v1.0.0）时：编译 Windows 版与 macOS 版，并发布到 Releases。
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        shell: cmd
+        run: |
+          "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /optimize+ /codepage:65001 /out:ScreenDraw-windows.exe windows\ScreenDraw.cs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: ScreenDraw-windows.exe
+
+  mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: bash mac/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac
+          path: dist/ScreenDraw-mac.zip
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [windows, mac]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            out/windows/ScreenDraw-windows.exe \
+            out/mac/ScreenDraw-mac.zip \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "ScreenDraw $GITHUB_REF_NAME" \
+            --notes-file RELEASE_NOTES.md

@@ -1,0 +1,4 @@
+dist/
+.dev/
+.DS_Store
+*.exe
