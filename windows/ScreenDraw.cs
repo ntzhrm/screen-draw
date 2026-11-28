@@ -2,7 +2,7 @@
 //
 // 点托盘图标 →「画箭头」或「画方块」进入画图，按住鼠标拖动即可；Esc 结束画图。
 // 结束后画好的图形仍留在屏幕上，鼠标可以照常操作下面的程序；「清空全部」把它们去掉。
-// 画图时的按键：A 箭头，R 方块，1 红 2 黄 3 蓝，D 方块边框虚线/实线，Ctrl+Z 撤销，Delete 清空，Esc 结束。
+// 画图时的按键：A 箭头，R 方块，1 红 2 黄 3 蓝，W 粗细（细/中/粗），D 方块边框虚线/实线，Ctrl+Z 撤销，Delete 清空，Esc 结束。
 // 全局快捷键 Ctrl+Alt+D：开始/结束画图。
 //
 // 用系统自带的 .NET Framework 编译器即可（C# 5 语法，不需要另装 SDK）：
@@ -33,6 +33,25 @@ namespace ScreenDraw
         public Point End;
         public Color Color;
         public bool Dashed;
+        // 画的时候选的粗细（State.Widths 的下标）。
+        public int WidthIndex;
+    }
+
+    // 一档粗细：方块边框、箭头线的线宽和箭头头部的最大长度。
+    class PenWidth
+    {
+        public readonly string Name;
+        public readonly float Rect;
+        public readonly float Arrow;
+        public readonly double Head;
+
+        public PenWidth(string name, float rect, float arrow, double head)
+        {
+            Name = name;
+            Rect = rect;
+            Arrow = arrow;
+            Head = head;
+        }
     }
 
     static class State
@@ -47,6 +66,14 @@ namespace ScreenDraw
 
         public static Tool Tool = Tool.Arrow;
         public static int ColorIndex = 0;
+        public static readonly PenWidth[] Widths =
+        {
+            new PenWidth("细", 3f, 4f, 24.0),
+            new PenWidth("中", 5f, 6f, 30.0),
+            new PenWidth("粗", 8f, 10f, 40.0)
+        };
+        // 默认「中」。
+        public static int WidthIndex = 1;
         // 方块的边框是否虚线。
         public static bool Dashed = false;
         public static bool Drawing = false;
@@ -129,6 +156,7 @@ namespace ScreenDraw
 
         static void Render(Graphics g, Shape s)
         {
+            PenWidth w = State.Widths[s.WidthIndex];
             if (s.Tool == Tool.Rect)
             {
                 g.SmoothingMode = SmoothingMode.None;
@@ -137,11 +165,11 @@ namespace ScreenDraw
                     Math.Min(s.Start.Y, s.End.Y),
                     Math.Max(s.Start.X, s.End.X),
                     Math.Max(s.Start.Y, s.End.Y));
-                using (Pen pen = new Pen(s.Color, 3f))
+                using (Pen pen = new Pen(s.Color, w.Rect))
                 {
                     if (s.Dashed)
                     {
-                        // 以线宽为单位：约 10 像素实线、6 像素空白。
+                        // 以线宽为单位：细线时约 10 像素实线、6 像素空白，线越粗间隔越大。
                         pen.DashPattern = new float[] { 3.4f, 2f };
                     }
                     g.DrawRectangle(pen, r);
@@ -157,11 +185,11 @@ namespace ScreenDraw
             }
             double ux = dx / len;
             double uy = dy / len;
-            double head = Math.Min(24.0, len * 0.5);
+            double head = Math.Min(w.Head, len * 0.5);
             double half = head * 0.45;
             PointF tail = new PointF((float)(s.End.X - ux * head), (float)(s.End.Y - uy * head));
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            using (Pen pen = new Pen(s.Color, 4f))
+            using (Pen pen = new Pen(s.Color, w.Arrow))
             {
                 pen.StartCap = LineCap.Round;
                 g.DrawLine(pen, new PointF(s.Start.X, s.Start.Y), tail);
@@ -182,8 +210,8 @@ namespace ScreenDraw
         {
             string tool = State.Tool == Tool.Arrow ? "箭头" : "方块";
             string style = State.Dashed ? "虚线" : "实线";
-            string text = "画图中：" + tool + " · " + State.ColorNames[State.ColorIndex] + " · 方块" + style
-                + "      A 箭头   R 方块   1 红  2 黄  3 蓝   D 虚线/实线   Ctrl+Z 撤销   Delete 清空   Esc 结束";
+            string text = "画图中：" + tool + " · " + State.ColorNames[State.ColorIndex] + " · " + State.Widths[State.WidthIndex].Name + " · 方块" + style
+                + "      A 箭头   R 方块   1 红  2 黄  3 蓝   W 粗细   D 虚线/实线   Ctrl+Z 撤销   Delete 清空   Esc 结束";
             Rectangle primary = Screen.PrimaryScreen.Bounds;
             using (Font font = new Font("Microsoft YaHei UI", 10f))
             {
@@ -242,6 +270,7 @@ namespace ScreenDraw
             shape.End = e.Location;
             shape.Color = State.Colors[State.ColorIndex];
             shape.Dashed = State.Dashed;
+            shape.WidthIndex = State.WidthIndex;
             State.Current = shape;
             app.Canvas.Invalidate();
         }
@@ -307,6 +336,9 @@ namespace ScreenDraw
                 case Keys.D3:
                 case Keys.NumPad3:
                     app.PickColor(2);
+                    break;
+                case Keys.W:
+                    app.PickWidth((State.WidthIndex + 1) % State.Widths.Length);
                     break;
                 case Keys.D:
                     app.PickDashed(!State.Dashed);
@@ -429,6 +461,12 @@ namespace ScreenDraw
             RefreshAll();
         }
 
+        public void PickWidth(int index)
+        {
+            State.WidthIndex = index;
+            RefreshAll();
+        }
+
         public void PickDashed(bool dashed)
         {
             State.Dashed = dashed;
@@ -541,6 +579,12 @@ namespace ScreenDraw
                 ToolStripMenuItem color = Item(State.ColorNames[i] + (State.ColorIndex == i ? "  ✓" : ""), delegate { PickColor(index); }, false);
                 color.Image = Swatch(State.Colors[i]);
                 menu.Items.Add(color);
+            }
+            menu.Items.Add(new ToolStripSeparator());
+            for (int i = 0; i < State.Widths.Length; i++)
+            {
+                int index = i;
+                menu.Items.Add(Item("粗细：" + State.Widths[i].Name, delegate { PickWidth(index); }, State.WidthIndex == i));
             }
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(Item("方块边框：实线", delegate { PickDashed(false); }, !State.Dashed));

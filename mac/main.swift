@@ -2,7 +2,7 @@
 //
 // 点菜单栏图标 →「画箭头」或「画方块」进入画图，按住鼠标拖动即可；Esc 结束画图。
 // 结束后画好的图形仍留在屏幕上，鼠标可以照常操作下面的程序；「清空全部」把它们去掉。
-// 画图时的按键：A 箭头，R 方块，1 红 2 黄 3 蓝，D 方块边框虚线/实线，⌘Z 撤销，⌫ 清空，Esc 结束。
+// 画图时的按键：A 箭头，R 方块，1 红 2 黄 3 蓝，W 粗细（细/中/粗），D 方块边框虚线/实线，⌘Z 撤销，⌫ 清空，Esc 结束。
 // 全局快捷键 ⌃⌥A：开始/结束画图。
 
 import Carbon.HIToolbox
@@ -20,6 +20,16 @@ struct Shape {
     var color: NSColor
     var colorName: String
     var dashed: Bool
+    /// 画的时候选的粗细（Model.widths 的下标）。
+    var widthIndex: Int
+}
+
+/// 一档粗细：方块边框、箭头线的线宽和箭头头部的最大长度。
+struct PenWidth {
+    var name: String
+    var rect: CGFloat
+    var arrow: CGFloat
+    var head: CGFloat
 }
 
 final class Model {
@@ -31,6 +41,13 @@ final class Model {
     ]
     var tool: Tool = .arrow
     var colorIndex = 0
+    let widths: [PenWidth] = [
+        PenWidth(name: "细", rect: 3, arrow: 4, head: 24),
+        PenWidth(name: "中", rect: 5, arrow: 6, head: 30),
+        PenWidth(name: "粗", rect: 8, arrow: 10, head: 40),
+    ]
+    /// 默认「中」。
+    var widthIndex = 1
     /// 方块的边框是否虚线。
     var dashed = false
     var drawing = false
@@ -74,6 +91,7 @@ final class OverlayView: NSView {
     private func render(_ s: Shape) {
         s.color.setStroke()
         s.color.setFill()
+        let w = Model.shared.widths[s.widthIndex]
         switch s.tool {
         case .rect:
             let r = NSRect(
@@ -83,9 +101,11 @@ final class OverlayView: NSView {
                 height: abs(s.end.y - s.start.y)
             )
             let path = NSBezierPath(rect: r)
-            path.lineWidth = 3
+            path.lineWidth = w.rect
             if s.dashed {
-                let pattern: [CGFloat] = [10, 6]
+                // 细线时约 10 像素实线、6 像素空白，线越粗间隔越大。
+                let scale = w.rect / 3
+                let pattern: [CGFloat] = [10 * scale, 6 * scale]
                 path.setLineDash(pattern, count: 2, phase: 0)
             }
             path.stroke()
@@ -98,13 +118,13 @@ final class OverlayView: NSView {
             }
             let ux = dx / len
             let uy = dy / len
-            let head = min(24, len * 0.5)
+            let head = min(w.head, len * 0.5)
             let half = head * 0.45
             let base = CGPoint(x: s.end.x - ux * head, y: s.end.y - uy * head)
             let line = NSBezierPath()
             line.move(to: s.start)
             line.line(to: base)
-            line.lineWidth = 4
+            line.lineWidth = w.arrow
             line.lineCapStyle = .round
             line.stroke()
             let tip = NSBezierPath()
@@ -120,7 +140,7 @@ final class OverlayView: NSView {
         let m = Model.shared
         let tool = m.tool == .arrow ? "箭头" : "方块"
         let style = m.dashed ? "虚线" : "实线"
-        let text = "画图中：\(tool) · \(m.colors[m.colorIndex].name) · 方块\(style)      A 箭头   R 方块   1 红  2 黄  3 蓝   D 虚线/实线   ⌘Z 撤销   ⌫ 清空   Esc 结束"
+        let text = "画图中：\(tool) · \(m.colors[m.colorIndex].name) · \(m.widths[m.widthIndex].name) · 方块\(style)      A 箭头   R 方块   1 红  2 黄  3 蓝   W 粗细   D 虚线/实线   ⌘Z 撤销   ⌫ 清空   Esc 结束"
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 13, weight: .medium),
             .foregroundColor: NSColor.white,
@@ -144,7 +164,7 @@ final class OverlayView: NSView {
         }
         let p = convert(event.locationInWindow, from: nil)
         let pen = m.colors[m.colorIndex]
-        current = Shape(tool: m.tool, start: p, end: p, color: pen.color, colorName: pen.name, dashed: m.dashed)
+        current = Shape(tool: m.tool, start: p, end: p, color: pen.color, colorName: pen.name, dashed: m.dashed, widthIndex: m.widthIndex)
         needsDisplay = true
     }
 
@@ -193,6 +213,8 @@ final class OverlayView: NSView {
             app.pick(color: 1)
         case kVK_ANSI_3:
             app.pick(color: 2)
+        case kVK_ANSI_W:
+            app.pick(width: (Model.shared.widthIndex + 1) % Model.shared.widths.count)
         case kVK_ANSI_D:
             app.pick(dashed: !Model.shared.dashed)
         case kVK_Delete:
@@ -322,6 +344,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         refresh()
     }
 
+    func pick(width: Int) {
+        model.widthIndex = width
+        refresh()
+    }
+
     func pick(dashed: Bool) {
         model.dashed = dashed
         refresh()
@@ -385,6 +412,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     "tool": s.tool == .arrow ? "arrow" : "rect",
                     "color": s.colorName,
                     "dashed": s.dashed,
+                    "width": model.widths[s.widthIndex].name,
                     "x1": Double(origin.x + s.start.x),
                     "y1": Double(top - (origin.y + s.start.y)),
                     "x2": Double(origin.x + s.end.x),
@@ -443,6 +471,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             menu.addItem(color)
         }
         menu.addItem(.separator())
+        for (index, entry) in model.widths.enumerated() {
+            menu.addItem(item("粗细：\(entry.name)", #selector(menuWidth(_:)), checked: model.widthIndex == index, tag: index))
+        }
+        menu.addItem(.separator())
         menu.addItem(item("方块边框：实线", #selector(menuSolid), checked: !model.dashed))
         menu.addItem(item("方块边框：虚线", #selector(menuDashed), checked: model.dashed))
         menu.addItem(.separator())
@@ -472,6 +504,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func menuColor(_ sender: NSMenuItem) {
         pick(color: sender.tag)
+    }
+
+    @objc private func menuWidth(_ sender: NSMenuItem) {
+        pick(width: sender.tag)
     }
 
     @objc private func menuSolid() {
