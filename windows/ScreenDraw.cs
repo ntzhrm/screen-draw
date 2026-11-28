@@ -27,7 +27,9 @@ namespace ScreenDraw
         Arrow,
         Rect,
         // 按住鼠标随手画。
-        Pen
+        Pen,
+        // 截图后贴在屏幕上的图（不是可选的工具）。
+        Picture
     }
 
     class Shape
@@ -41,6 +43,8 @@ namespace ScreenDraw
         public int WidthIndex;
         // 画笔经过的点（只有画笔用）。
         public readonly List<Point> Points = new List<Point>();
+        // 贴图的图片（只有贴图用），位置是 Start，大小就是图片大小。
+        public Bitmap Picture;
 
         // 图形有多大：画笔是走过的路程，箭头和方块是起点到终点的距离。
         public double Size()
@@ -106,6 +110,8 @@ namespace ScreenDraw
         public static bool Shot = false;
         // 截图时正在拖的选框。
         public static bool Selecting = false;
+        // 正在截图：这期间画布不隐藏，截完紧接着要在上面贴图，免得全屏画布一隐一现让屏幕闪。
+        public static bool Capturing = false;
         public static Point SelStart;
         public static Point SelEnd;
         public static readonly List<Shape> Shapes = new List<Shape>();
@@ -246,6 +252,18 @@ namespace ScreenDraw
 
         static void Render(Graphics g, Shape s)
         {
+            if (s.Tool == Tool.Picture)
+            {
+                Rectangle area = new Rectangle(s.Start.X, s.Start.Y, s.Picture.Width, s.Picture.Height);
+                // 按像素原样画，不随屏幕缩放比例放大。
+                g.DrawImage(s.Picture, area, 0, 0, s.Picture.Width, s.Picture.Height, GraphicsUnit.Pixel);
+                g.SmoothingMode = SmoothingMode.None;
+                using (Pen edge = new Pen(Color.FromArgb(32, 32, 32), 1f))
+                {
+                    g.DrawRectangle(edge, area.X - 1, area.Y - 1, area.Width + 1, area.Height + 1);
+                }
+                return;
+            }
             PenWidth w = State.Widths[s.WidthIndex];
             if (s.Tool == Tool.Pen)
             {
@@ -726,6 +744,7 @@ namespace ScreenDraw
             }
             Rectangle screen = new Rectangle(area.X + capture.Left, area.Y + capture.Top, area.Width, area.Height);
             // 先把选框、提示条和接鼠标的那层都撤掉，等屏幕刷新后再截。
+            State.Capturing = true;
             SetDrawing(false);
             Canvas.Refresh();
             Application.DoEvents();
@@ -755,12 +774,69 @@ namespace ScreenDraw
                     }
                     // 剪贴板可能被别的程序占着，最多重试 5 次、每次隔 100 毫秒。
                     Clipboard.SetDataObject(bitmap, true, 5, 100);
+                    // 把截下的图原位贴在屏幕上，跟画好的图形一样，撤销或清空就去掉。
+                    Shape pin = new Shape();
+                    pin.Tool = Tool.Picture;
+                    pin.Start = area.Location;
+                    pin.End = new Point(area.Right, area.Bottom);
+                    pin.Picture = PinCopy(bitmap);
+                    State.Shapes.Add(pin);
+                    RefreshAll();
                 }
                 ShowToast("已复制到剪贴板（" + screen.Width + " × " + screen.Height + "）", 1500);
             }
             catch (Exception e)
             {
                 ShowToast("截图失败：" + e.Message, 5000);
+            }
+            finally
+            {
+                State.Capturing = false;
+                RefreshAll();
+            }
+        }
+
+        // 贴图用的副本。画布把 (1,1,1) 这个颜色当透明，图里恰好是这个颜色的点改成纯黑，免得贴上去变成小洞。
+        static Bitmap PinCopy(Bitmap source)
+        {
+            Bitmap copy = new Bitmap(source.Width, source.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            using (Graphics g = Graphics.FromImage(copy))
+            {
+                g.DrawImage(source, new Rectangle(0, 0, source.Width, source.Height), 0, 0, source.Width, source.Height, GraphicsUnit.Pixel);
+            }
+            System.Drawing.Imaging.BitmapData data = copy.LockBits(
+                new Rectangle(0, 0, copy.Width, copy.Height),
+                System.Drawing.Imaging.ImageLockMode.ReadWrite,
+                System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            try
+            {
+                int count = data.Stride / 4 * copy.Height;
+                int[] pixels = new int[count];
+                Marshal.Copy(data.Scan0, pixels, 0, count);
+                int key = Color.FromArgb(255, 1, 1, 1).ToArgb();
+                int black = Color.FromArgb(255, 0, 0, 0).ToArgb();
+                for (int i = 0; i < count; i++)
+                {
+                    if (pixels[i] == key)
+                    {
+                        pixels[i] = black;
+                    }
+                }
+                Marshal.Copy(pixels, 0, data.Scan0, count);
+            }
+            finally
+            {
+                copy.UnlockBits(data);
+            }
+            return copy;
+        }
+
+        static void Release(Shape shape)
+        {
+            if (shape.Picture != null)
+            {
+                shape.Picture.Dispose();
+                shape.Picture = null;
             }
         }
 
@@ -776,13 +852,19 @@ namespace ScreenDraw
         {
             if (State.Shapes.Count > 0)
             {
+                Shape last = State.Shapes[State.Shapes.Count - 1];
                 State.Shapes.RemoveAt(State.Shapes.Count - 1);
+                Release(last);
             }
             RefreshAll();
         }
 
         public void ClearAll()
         {
+            foreach (Shape shape in State.Shapes)
+            {
+                Release(shape);
+            }
             State.Shapes.Clear();
             State.Current = null;
             RefreshAll();
@@ -791,7 +873,7 @@ namespace ScreenDraw
         // 状态变了：重画画布、托盘图标与菜单。
         void RefreshAll()
         {
-            bool show = State.Drawing || State.Shapes.Count > 0;
+            bool show = State.Drawing || State.Shapes.Count > 0 || State.Capturing;
             if (show && !Canvas.Visible)
             {
                 Canvas.Show();

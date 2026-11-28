@@ -14,6 +14,8 @@ enum Tool {
     case rect
     /// 按住鼠标随手画。
     case pen
+    /// 截图后贴在屏幕上的图（不是可选的工具）。
+    case picture
 }
 
 struct Shape {
@@ -27,6 +29,8 @@ struct Shape {
     var widthIndex: Int
     /// 画笔经过的点（只有画笔用）。
     var points: [CGPoint] = []
+    /// 贴图的图片（只有贴图用），画在 start 到 end 这块区域里。
+    var image: NSImage? = nil
 }
 
 /// 一档粗细：方块边框、箭头线的线宽和箭头头部的最大长度。
@@ -104,6 +108,16 @@ final class OverlayView: NSView {
         }
     }
 
+    /// 写进 shapes.json 的工具名。
+    static func name(of tool: Tool) -> String {
+        switch tool {
+        case .arrow: return "arrow"
+        case .rect: return "rect"
+        case .pen: return "pen"
+        case .picture: return "image"
+        }
+    }
+
     static func rect(_ a: CGPoint, _ b: CGPoint) -> NSRect {
         NSRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(b.x - a.x), height: abs(b.y - a.y))
     }
@@ -142,6 +156,16 @@ final class OverlayView: NSView {
         s.color.setFill()
         let w = Model.shared.widths[s.widthIndex]
         switch s.tool {
+        case .picture:
+            guard let image = s.image else {
+                return
+            }
+            let area = OverlayView.rect(s.start, s.end)
+            image.draw(in: area)
+            let edge = NSBezierPath(rect: area.insetBy(dx: -0.5, dy: -0.5))
+            edge.lineWidth = 1
+            NSColor(white: 0.12, alpha: 1).setStroke()
+            edge.stroke()
         case .pen:
             if s.points.count < 2 {
                 return
@@ -273,7 +297,7 @@ final class OverlayView: NSView {
             // 换成以主屏左上角为原点的屏幕坐标（screencapture 用这个）。
             let top = NSScreen.screens.first?.frame.maxY ?? 0
             let area = CGRect(x: frame.minX + r.minX, y: top - (frame.minY + r.maxY), width: r.width, height: r.height)
-            AppDelegate.shared?.takeShot(area)
+            AppDelegate.shared?.takeShot(area, pinOn: self, at: r)
             return
         }
         guard var shape = current else {
@@ -491,7 +515,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// 截下屏幕上这块区域（以主屏左上角为原点）放进剪贴板，然后结束画图。
-    func takeShot(_ area: CGRect) {
+    /// area 用来截图；截好后把图贴回 view 上的 local 这块区域。
+    func takeShot(_ area: CGRect, pinOn view: OverlayView, at local: NSRect) {
         setDrawing(false)
         // 先把选框和提示条从屏幕上撤掉，画好的图形留着一起截。
         for view in views {
@@ -511,7 +536,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             task.terminationHandler = { process in
                 let ok = process.terminationStatus == 0
                 DispatchQueue.main.async {
-                    AppDelegate.shared?.showToast(ok ? "已复制到剪贴板" : "截图失败，请重试")
+                    guard ok else {
+                        AppDelegate.shared?.showToast("截图失败，请重试")
+                        return
+                    }
+                    AppDelegate.shared?.pin(on: view, at: local)
+                    AppDelegate.shared?.showToast("已复制到剪贴板")
                 }
             }
             do {
@@ -520,6 +550,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.showToast("截图失败，请重试")
             }
         }
+    }
+
+    /// 把剪贴板里刚截的图原位贴在屏幕上，跟画好的图形一样，撤销或清空就去掉。
+    func pin(on view: OverlayView, at local: NSRect) {
+        guard views.contains(where: { $0 === view }),
+              let image = NSPasteboard.general.readObjects(forClasses: [NSImage.self], options: nil)?.first as? NSImage else {
+            return
+        }
+        let shape = Shape(
+            tool: .picture,
+            start: local.origin,
+            end: CGPoint(x: local.maxX, y: local.maxY),
+            color: .clear,
+            colorName: "",
+            dashed: false,
+            widthIndex: 0,
+            image: image
+        )
+        view.shapes.append(shape)
+        history.append(view)
+        refresh()
     }
 
     func showToast(_ text: String, seconds: Double = 1.5) {
@@ -589,7 +640,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let origin = window.frame.origin
             for s in view.shapes {
                 var entry: [String: Any] = [
-                    "tool": s.tool == .pen ? "pen" : (s.tool == .arrow ? "arrow" : "rect"),
+                    "tool": OverlayView.name(of: s.tool),
                     "color": s.colorName,
                     "dashed": s.dashed,
                     "width": model.widths[s.widthIndex].name,
