@@ -11,6 +11,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
@@ -134,6 +135,19 @@ namespace ScreenDraw
 
         [DllImport("user32.dll")]
         public static extern bool DestroyIcon(IntPtr handle);
+
+        public const int SRCCOPY = 0x00CC0020;
+        // 连透明分层窗口（画好的图形）一起截。
+        public const int CAPTUREBLT = 0x40000000;
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetDC(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern int ReleaseDC(IntPtr hWnd, IntPtr hdc);
+
+        [DllImport("gdi32.dll", SetLastError = true)]
+        public static extern bool BitBlt(IntPtr dest, int x, int y, int width, int height, IntPtr src, int srcX, int srcY, int rop);
     }
 
     // 显示图形的那一层：透明、置顶、鼠标穿透，盖住所有显示器。
@@ -672,23 +686,39 @@ namespace ScreenDraw
                 {
                     using (Graphics g = Graphics.FromImage(bitmap))
                     {
-                        // CaptureBlt：把画好的图形（透明分层窗口）一起截进去。
-                        g.CopyFromScreen(screen.Location, Point.Empty, screen.Size, CopyPixelOperation.SourceCopy | CopyPixelOperation.CaptureBlt);
+                        // 不用 Graphics.CopyFromScreen：.NET Framework 的它不接受 SourceCopy|CaptureBlt 组合，
+                        // 而少了 CaptureBlt 就截不到画好的图形。直接调 BitBlt。
+                        IntPtr dest = g.GetHdc();
+                        IntPtr src = Native.GetDC(IntPtr.Zero);
+                        try
+                        {
+                            if (!Native.BitBlt(dest, 0, 0, screen.Width, screen.Height, src, screen.X, screen.Y, Native.SRCCOPY | Native.CAPTUREBLT))
+                            {
+                                throw new Win32Exception(Marshal.GetLastWin32Error());
+                            }
+                        }
+                        finally
+                        {
+                            Native.ReleaseDC(IntPtr.Zero, src);
+                            g.ReleaseHdc(dest);
+                        }
                     }
-                    Clipboard.SetImage(bitmap);
+                    // 剪贴板可能被别的程序占着，最多重试 5 次、每次隔 100 毫秒。
+                    Clipboard.SetDataObject(bitmap, true, 5, 100);
                 }
-                ShowToast("已复制到剪贴板（" + screen.Width + " × " + screen.Height + "）");
+                ShowToast("已复制到剪贴板（" + screen.Width + " × " + screen.Height + "）", 1500);
             }
-            catch (Exception)
+            catch (Exception e)
             {
-                ShowToast("截图失败，请重试");
+                ShowToast("截图失败：" + e.Message, 5000);
             }
         }
 
-        void ShowToast(string text)
+        void ShowToast(string text, int milliseconds)
         {
             State.Toast = text;
             toastTimer.Stop();
+            toastTimer.Interval = milliseconds;
             toastTimer.Start();
             RefreshAll();
         }
