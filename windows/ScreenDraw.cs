@@ -746,9 +746,14 @@ namespace ScreenDraw
             if (show && !Canvas.Visible)
             {
                 Canvas.Show();
+                // 立刻画上当前内容，别让旧画面停留。
+                Canvas.Refresh();
             }
             else if (!show && Canvas.Visible)
             {
+                // 透明分层窗口重新显示时会先放出隐藏前的最后一帧。
+                // 隐藏前先按当前状态（已经没有选框、提示条）重画一遍，下次显示就不会闪出旧选框。
+                Canvas.Refresh();
                 Canvas.Hide();
             }
             Canvas.Invalidate();
