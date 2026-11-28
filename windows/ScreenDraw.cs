@@ -1,9 +1,10 @@
-// ScreenDraw（屏幕画笔）Windows 版：驻留在任务栏右下角的托盘里，在屏幕上随手画、画箭头和方块。
+// ScreenDraw（屏幕画笔）Windows 版：驻留在任务栏右下角的托盘里，在屏幕上随手画、画箭头和方块，框选区域截图。
 //
 // 点托盘图标 →「画笔」「画箭头」或「画方块」进入画图，按住鼠标拖动即可；Esc 结束画图。
 // 结束后画好的图形仍留在屏幕上，鼠标可以照常操作下面的程序；「清空全部」把它们去掉。
-// 画图时的按键：P 画笔，A 箭头，R 方块，1 红 2 黄 3 蓝，W 粗细（细/中/粗），D 方块边框虚线/实线，Ctrl+Z 撤销，Delete 清空，Esc 结束。
-// 全局快捷键 Ctrl+Alt+D：开始/结束画图。
+// 「截图」：按住鼠标拖出矩形，松开就把这块区域（连同上面画的图形）复制到剪贴板。
+// 画图时的按键：P 画笔，A 箭头，R 方块，S 截图，1 红 2 黄 3 蓝，W 粗细（细/中/粗），D 方块边框虚线/实线，Ctrl+Z 撤销，Delete 清空，Esc 结束。
+// 全局快捷键 Ctrl+Alt+D：开始/结束画图；Ctrl+Alt+S：截图。
 //
 // 用系统自带的 .NET Framework 编译器即可（C# 5 语法，不需要另装 SDK）：
 //   C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /target:winexe /optimize+ /codepage:65001 /out:ScreenDraw.exe ScreenDraw.cs
@@ -100,6 +101,14 @@ namespace ScreenDraw
         // 方块的边框是否虚线。
         public static bool Dashed = false;
         public static bool Drawing = false;
+        // 是否在截图（框选区域）状态。
+        public static bool Shot = false;
+        // 截图时正在拖的选框。
+        public static bool Selecting = false;
+        public static Point SelStart;
+        public static Point SelEnd;
+        // 截完后短暂显示的提示；null 表示不显示。
+        public static string Toast = null;
         public static readonly List<Shape> Shapes = new List<Shape>();
         public static Shape Current = null;
     }
@@ -171,9 +180,59 @@ namespace ScreenDraw
             {
                 Render(g, State.Current);
             }
+            if (State.Selecting)
+            {
+                DrawSelection(g);
+            }
             if (State.Drawing)
             {
                 DrawHint(g);
+            }
+            else if (State.Toast != null)
+            {
+                DrawBanner(g, State.Toast);
+            }
+        }
+
+        public static Rectangle Selection()
+        {
+            return Rectangle.FromLTRB(
+                Math.Min(State.SelStart.X, State.SelEnd.X),
+                Math.Min(State.SelStart.Y, State.SelEnd.Y),
+                Math.Max(State.SelStart.X, State.SelEnd.X),
+                Math.Max(State.SelStart.Y, State.SelEnd.Y));
+        }
+
+        // 截图选框：深色底线上叠一条白色虚线，深浅背景上都看得清；左上角标出宽×高。
+        static void DrawSelection(Graphics g)
+        {
+            Rectangle r = Selection();
+            g.SmoothingMode = SmoothingMode.None;
+            using (Pen dark = new Pen(Color.FromArgb(32, 32, 32), 3f))
+            {
+                g.DrawRectangle(dark, r);
+            }
+            using (Pen light = new Pen(Color.White, 1f))
+            {
+                light.DashPattern = new float[] { 4f, 3f };
+                g.DrawRectangle(light, r);
+            }
+            string text = r.Width + " × " + r.Height;
+            using (Font font = new Font("Microsoft YaHei UI", 9f))
+            {
+                SizeF size = g.MeasureString(text, font);
+                float x = r.Left;
+                float y = r.Top - size.Height - 8f;
+                if (y < 0)
+                {
+                    y = r.Top + 4f;
+                }
+                using (Brush back = new SolidBrush(Color.FromArgb(32, 32, 32)))
+                {
+                    g.FillRectangle(back, x, y, size.Width + 8f, size.Height + 4f);
+                }
+                g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                g.DrawString(text, font, Brushes.White, x + 4f, y + 2f);
             }
         }
 
@@ -249,8 +308,19 @@ namespace ScreenDraw
         {
             string tool = State.Tool == Tool.Pen ? "画笔" : (State.Tool == Tool.Arrow ? "箭头" : "方块");
             string style = State.Dashed ? "虚线" : "实线";
+            if (State.Shot)
+            {
+                DrawBanner(g, "截图：按住鼠标拖出要截的区域，松开自动复制到剪贴板      Esc 取消");
+                return;
+            }
             string text = "画图中：" + tool + " · " + State.ColorNames[State.ColorIndex] + " · " + State.Widths[State.WidthIndex].Name + " · 方块" + style
-                + "      P 画笔   A 箭头   R 方块   1 红  2 黄  3 蓝   W 粗细   D 虚线/实线   Ctrl+Z 撤销   Delete 清空   Esc 结束";
+                + "      P 画笔   A 箭头   R 方块   1 红  2 黄  3 蓝   W 粗细   D 虚线/实线   S 截图   Ctrl+Z 撤销   Delete 清空   Esc 结束";
+            DrawBanner(g, text);
+        }
+
+        // 主屏顶部的一条提示。
+        void DrawBanner(Graphics g, string text)
+        {
             Rectangle primary = Screen.PrimaryScreen.Bounds;
             using (Font font = new Font("Microsoft YaHei UI", 10f))
             {
@@ -303,6 +373,14 @@ namespace ScreenDraw
             {
                 return;
             }
+            if (State.Shot)
+            {
+                State.Selecting = true;
+                State.SelStart = e.Location;
+                State.SelEnd = e.Location;
+                app.Canvas.Invalidate();
+                return;
+            }
             Shape shape = new Shape();
             shape.Tool = State.Tool;
             shape.Start = e.Location;
@@ -317,6 +395,12 @@ namespace ScreenDraw
 
         protected override void OnMouseMove(MouseEventArgs e)
         {
+            if (State.Selecting)
+            {
+                State.SelEnd = e.Location;
+                app.Canvas.Invalidate();
+                return;
+            }
             if (State.Current == null)
             {
                 return;
@@ -331,6 +415,13 @@ namespace ScreenDraw
 
         protected override void OnMouseUp(MouseEventArgs e)
         {
+            if (State.Selecting && e.Button == MouseButtons.Left)
+            {
+                State.SelEnd = e.Location;
+                State.Selecting = false;
+                app.TakeShot(CanvasForm.Selection());
+                return;
+            }
             Shape shape = State.Current;
             if (shape == null || e.Button != MouseButtons.Left)
             {
@@ -389,6 +480,9 @@ namespace ScreenDraw
                 case Keys.W:
                     app.PickWidth((State.WidthIndex + 1) % State.Widths.Length);
                     break;
+                case Keys.S:
+                    app.StartShot();
+                    break;
                 case Keys.D:
                     app.PickDashed(!State.Dashed);
                     break;
@@ -403,20 +497,30 @@ namespace ScreenDraw
     // 只用来接全局快捷键的隐藏窗口。
     class HotKeyWindow : NativeWindow, IDisposable
     {
-        readonly Action action;
+        readonly Action toggle;
+        readonly Action shot;
 
-        public HotKeyWindow(Action action)
+        public HotKeyWindow(Action toggle, Action shot)
         {
-            this.action = action;
+            this.toggle = toggle;
+            this.shot = shot;
             CreateHandle(new CreateParams());
             Native.RegisterHotKey(Handle, 1, Native.MOD_CONTROL | Native.MOD_ALT, (uint)Keys.D);
+            Native.RegisterHotKey(Handle, 2, Native.MOD_CONTROL | Native.MOD_ALT, (uint)Keys.S);
         }
 
         protected override void WndProc(ref Message m)
         {
             if (m.Msg == Native.WM_HOTKEY)
             {
-                action();
+                if (m.WParam.ToInt32() == 2)
+                {
+                    shot();
+                }
+                else
+                {
+                    toggle();
+                }
             }
             base.WndProc(ref m);
         }
@@ -424,6 +528,7 @@ namespace ScreenDraw
         public void Dispose()
         {
             Native.UnregisterHotKey(Handle, 1);
+            Native.UnregisterHotKey(Handle, 2);
             DestroyHandle();
         }
     }
@@ -435,6 +540,7 @@ namespace ScreenDraw
         readonly NotifyIcon tray = new NotifyIcon();
         readonly ContextMenuStrip menu = new ContextMenuStrip();
         readonly HotKeyWindow hotKey;
+        readonly System.Windows.Forms.Timer toastTimer = new System.Windows.Forms.Timer();
 
         public App()
         {
@@ -443,7 +549,14 @@ namespace ScreenDraw
             tray.ContextMenuStrip = menu;
             tray.MouseUp += OnTrayMouseUp;
             tray.Visible = true;
-            hotKey = new HotKeyWindow(ToggleDrawing);
+            hotKey = new HotKeyWindow(ToggleDrawing, StartShot);
+            toastTimer.Interval = 1500;
+            toastTimer.Tick += delegate
+            {
+                toastTimer.Stop();
+                State.Toast = null;
+                RefreshAll();
+            };
             Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
             RefreshAll();
         }
@@ -478,6 +591,11 @@ namespace ScreenDraw
             }
             State.Drawing = on;
             State.Current = null;
+            if (!on)
+            {
+                State.Shot = false;
+                State.Selecting = false;
+            }
             if (on)
             {
                 Canvas.Bounds = SystemInformation.VirtualScreen;
@@ -501,6 +619,8 @@ namespace ScreenDraw
         public void PickTool(Tool tool)
         {
             State.Tool = tool;
+            State.Shot = false;
+            State.Selecting = false;
             RefreshAll();
         }
 
@@ -519,6 +639,57 @@ namespace ScreenDraw
         public void PickDashed(bool dashed)
         {
             State.Dashed = dashed;
+            RefreshAll();
+        }
+
+        // 进入截图状态：下一次拖出的矩形就是要截的区域。
+        public void StartShot()
+        {
+            State.Shot = true;
+            State.Selecting = false;
+            State.Current = null;
+            SetDrawing(true);
+        }
+
+        // 把选中的区域（画布坐标）截下来放进剪贴板，然后结束画图。
+        public void TakeShot(Rectangle area)
+        {
+            if (area.Width < 5 || area.Height < 5)
+            {
+                // 太小当作误点，留在截图状态重新框。
+                Canvas.Invalidate();
+                return;
+            }
+            Rectangle screen = new Rectangle(area.X + capture.Left, area.Y + capture.Top, area.Width, area.Height);
+            // 先把选框、提示条和接鼠标的那层都撤掉，等屏幕刷新后再截。
+            SetDrawing(false);
+            Canvas.Refresh();
+            Application.DoEvents();
+            Thread.Sleep(120);
+            try
+            {
+                using (Bitmap bitmap = new Bitmap(screen.Width, screen.Height))
+                {
+                    using (Graphics g = Graphics.FromImage(bitmap))
+                    {
+                        // CaptureBlt：把画好的图形（透明分层窗口）一起截进去。
+                        g.CopyFromScreen(screen.Location, Point.Empty, screen.Size, CopyPixelOperation.SourceCopy | CopyPixelOperation.CaptureBlt);
+                    }
+                    Clipboard.SetImage(bitmap);
+                }
+                ShowToast("已复制到剪贴板（" + screen.Width + " × " + screen.Height + "）");
+            }
+            catch (Exception)
+            {
+                ShowToast("截图失败，请重试");
+            }
+        }
+
+        void ShowToast(string text)
+        {
+            State.Toast = text;
+            toastTimer.Stop();
+            toastTimer.Start();
             RefreshAll();
         }
 
@@ -541,7 +712,7 @@ namespace ScreenDraw
         // 状态变了：重画画布、托盘图标与菜单。
         void RefreshAll()
         {
-            bool show = State.Drawing || State.Shapes.Count > 0;
+            bool show = State.Drawing || State.Shapes.Count > 0 || State.Toast != null;
             if (show && !Canvas.Visible)
             {
                 Canvas.Show();
@@ -615,9 +786,10 @@ namespace ScreenDraw
         void BuildMenu()
         {
             menu.Items.Clear();
-            menu.Items.Add(Item("画笔", delegate { PickTool(Tool.Pen); SetDrawing(true); }, State.Drawing && State.Tool == Tool.Pen));
-            menu.Items.Add(Item("画箭头", delegate { PickTool(Tool.Arrow); SetDrawing(true); }, State.Drawing && State.Tool == Tool.Arrow));
-            menu.Items.Add(Item("画方块", delegate { PickTool(Tool.Rect); SetDrawing(true); }, State.Drawing && State.Tool == Tool.Rect));
+            menu.Items.Add(Item("画笔", delegate { PickTool(Tool.Pen); SetDrawing(true); }, State.Drawing && !State.Shot && State.Tool == Tool.Pen));
+            menu.Items.Add(Item("画箭头", delegate { PickTool(Tool.Arrow); SetDrawing(true); }, State.Drawing && !State.Shot && State.Tool == Tool.Arrow));
+            menu.Items.Add(Item("画方块", delegate { PickTool(Tool.Rect); SetDrawing(true); }, State.Drawing && !State.Shot && State.Tool == Tool.Rect));
+            menu.Items.Add(Item("截图（框选区域，复制到剪贴板）", delegate { StartShot(); }, State.Drawing && State.Shot));
             if (State.Drawing)
             {
                 menu.Items.Add(Item("结束画图（Esc）", delegate { SetDrawing(false); }, false));
@@ -643,7 +815,7 @@ namespace ScreenDraw
             menu.Items.Add(Item("撤销上一个", delegate { Undo(); }, false));
             menu.Items.Add(Item("清空全部", delegate { ClearAll(); }, false));
             menu.Items.Add(new ToolStripSeparator());
-            ToolStripMenuItem tip = new ToolStripMenuItem("快捷键 Ctrl+Alt+D：开始/结束画图");
+            ToolStripMenuItem tip = new ToolStripMenuItem("快捷键 Ctrl+Alt+D：开始/结束画图，Ctrl+Alt+S：截图");
             tip.Enabled = false;
             menu.Items.Add(tip);
             menu.Items.Add(Item("退出屏幕画笔", delegate { Quit(); }, false));
@@ -652,6 +824,7 @@ namespace ScreenDraw
         void Quit()
         {
             tray.Visible = false;
+            toastTimer.Stop();
             hotKey.Dispose();
             ExitThread();
         }

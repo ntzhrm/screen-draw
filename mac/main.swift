@@ -1,9 +1,10 @@
-// ScreenDraw：驻留在菜单栏（屏幕右上角）的屏幕画笔，在屏幕上随手画、画箭头和方块。
+// ScreenDraw：驻留在菜单栏（屏幕右上角）的屏幕画笔，在屏幕上随手画、画箭头和方块，框选区域截图。
 //
 // 点菜单栏图标 →「画笔」「画箭头」或「画方块」进入画图，按住鼠标拖动即可；Esc 结束画图。
 // 结束后画好的图形仍留在屏幕上，鼠标可以照常操作下面的程序；「清空全部」把它们去掉。
-// 画图时的按键：P 画笔，A 箭头，R 方块，1 红 2 黄 3 蓝，W 粗细（细/中/粗），D 方块边框虚线/实线，⌘Z 撤销，⌫ 清空，Esc 结束。
-// 全局快捷键 ⌃⌥A：开始/结束画图。
+// 「截图」：按住鼠标拖出矩形，松开就把这块区域（连同上面画的图形）复制到剪贴板；第一次用要允许「屏幕录制」。
+// 画图时的按键：P 画笔，A 箭头，R 方块，S 截图，1 红 2 黄 3 蓝，W 粗细（细/中/粗），D 方块边框虚线/实线，⌘Z 撤销，⌫ 清空，Esc 结束。
+// 全局快捷键 ⌃⌥A：开始/结束画图；⌃⌥S：截图。
 
 import Carbon.HIToolbox
 import Cocoa
@@ -55,6 +56,10 @@ final class Model {
     /// 方块的边框是否虚线。
     var dashed = false
     var drawing = false
+    /// 是否在截图（框选区域）状态。
+    var shooting = false
+    /// 截完后短暂显示的提示；nil 表示不显示。
+    var toast: String?
 }
 
 final class OverlayWindow: NSWindow {
@@ -65,6 +70,8 @@ final class OverlayWindow: NSWindow {
 final class OverlayView: NSView {
     var shapes: [Shape] = []
     var current: Shape?
+    /// 截图时正在拖的选框。
+    var selection: (start: CGPoint, end: CGPoint)?
 
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -87,9 +94,47 @@ final class OverlayView: NSView {
         if let shape = current {
             render(shape)
         }
+        if let sel = selection {
+            drawSelection(OverlayView.rect(sel.start, sel.end))
+        }
         if Model.shared.drawing {
             drawHint()
+        } else if let toast = Model.shared.toast, window?.frame == NSScreen.screens.first?.frame {
+            drawBanner(toast)
         }
+    }
+
+    static func rect(_ a: CGPoint, _ b: CGPoint) -> NSRect {
+        NSRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(b.x - a.x), height: abs(b.y - a.y))
+    }
+
+    /// 截图选框：深色底线上叠一条白色虚线，深浅背景上都看得清；左上角标出宽×高（像素）。
+    private func drawSelection(_ r: NSRect) {
+        let dark = NSBezierPath(rect: r)
+        dark.lineWidth = 3
+        NSColor(white: 0.12, alpha: 1).setStroke()
+        dark.stroke()
+        let light = NSBezierPath(rect: r)
+        light.lineWidth = 1
+        let pattern: [CGFloat] = [4, 3]
+        light.setLineDash(pattern, count: 2, phase: 0)
+        NSColor.white.setStroke()
+        light.stroke()
+        let scale = window?.backingScaleFactor ?? 1
+        let text = "\(Int((r.width * scale).rounded())) × \(Int((r.height * scale).rounded()))"
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium),
+            .foregroundColor: NSColor.white,
+        ]
+        let size = (text as NSString).size(withAttributes: attrs)
+        var y = r.maxY + 6
+        if y + size.height + 4 > bounds.height {
+            y = r.maxY - size.height - 8
+        }
+        let box = NSRect(x: r.minX, y: y, width: size.width + 10, height: size.height + 4)
+        NSColor(white: 0, alpha: 0.72).setFill()
+        NSBezierPath(roundedRect: box, xRadius: 4, yRadius: 4).fill()
+        (text as NSString).draw(at: NSPoint(x: box.minX + 5, y: box.minY + 2), withAttributes: attrs)
     }
 
     private func render(_ s: Shape) {
@@ -155,9 +200,18 @@ final class OverlayView: NSView {
 
     private func drawHint() {
         let m = Model.shared
+        if m.shooting {
+            drawBanner("截图：按住鼠标拖出要截的区域，松开自动复制到剪贴板      Esc 取消")
+            return
+        }
         let tool = m.tool == .pen ? "画笔" : (m.tool == .arrow ? "箭头" : "方块")
         let style = m.dashed ? "虚线" : "实线"
-        let text = "画图中：\(tool) · \(m.colors[m.colorIndex].name) · \(m.widths[m.widthIndex].name) · 方块\(style)      P 画笔   A 箭头   R 方块   1 红  2 黄  3 蓝   W 粗细   D 虚线/实线   ⌘Z 撤销   ⌫ 清空   Esc 结束"
+        let text = "画图中：\(tool) · \(m.colors[m.colorIndex].name) · \(m.widths[m.widthIndex].name) · 方块\(style)      P 画笔   A 箭头   R 方块   1 红  2 黄  3 蓝   W 粗细   D 虚线/实线   S 截图   ⌘Z 撤销   ⌫ 清空   Esc 结束"
+        drawBanner(text)
+    }
+
+    /// 屏幕顶部的一条提示。
+    private func drawBanner(_ text: String) {
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 13, weight: .medium),
             .foregroundColor: NSColor.white,
@@ -180,12 +234,22 @@ final class OverlayView: NSView {
             return
         }
         let p = convert(event.locationInWindow, from: nil)
+        if m.shooting {
+            selection = (p, p)
+            needsDisplay = true
+            return
+        }
         let pen = m.colors[m.colorIndex]
         current = Shape(tool: m.tool, start: p, end: p, color: pen.color, colorName: pen.name, dashed: m.dashed, widthIndex: m.widthIndex, points: [p])
         needsDisplay = true
     }
 
     override func mouseDragged(with event: NSEvent) {
+        if selection != nil {
+            selection?.end = convert(event.locationInWindow, from: nil)
+            needsDisplay = true
+            return
+        }
         if current == nil {
             return
         }
@@ -198,6 +262,20 @@ final class OverlayView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if let sel = selection {
+            let r = OverlayView.rect(sel.start, convert(event.locationInWindow, from: nil))
+            selection = nil
+            needsDisplay = true
+            // 太小当作误点，留在截图状态重新框。
+            guard r.width >= 5, r.height >= 5, let frame = window?.frame else {
+                return
+            }
+            // 换成以主屏左上角为原点的屏幕坐标（screencapture 用这个）。
+            let top = NSScreen.screens.first?.frame.maxY ?? 0
+            let area = CGRect(x: frame.minX + r.minX, y: top - (frame.minY + r.maxY), width: r.width, height: r.height)
+            AppDelegate.shared?.takeShot(area)
+            return
+        }
         guard var shape = current else {
             return
         }
@@ -253,6 +331,8 @@ final class OverlayView: NSView {
             app.pick(color: 2)
         case kVK_ANSI_W:
             app.pick(width: (Model.shared.widthIndex + 1) % Model.shared.widths.count)
+        case kVK_ANSI_S:
+            app.startShot()
         case kVK_ANSI_D:
             app.pick(dashed: !Model.shared.dashed)
         case kVK_Delete:
@@ -273,6 +353,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var history: [OverlayView] = []
     var previousApp: NSRunningApplication?
     var hotKey: EventHotKeyRef?
+    var shotHotKey: EventHotKeyRef?
+    var toastWork: DispatchWorkItem?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         AppDelegate.shared = self
@@ -358,8 +440,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 window.orderFrontRegardless()
             }
         } else {
+            model.shooting = false
             for view in views {
                 view.current = nil
+                view.selection = nil
             }
             // 把键盘还给画图前在用的程序。
             _ = previousApp?.activate(options: [])
@@ -374,6 +458,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func pick(tool: Tool) {
         model.tool = tool
+        model.shooting = false
+        for view in views {
+            view.selection = nil
+        }
         refresh()
     }
 
@@ -390,6 +478,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func pick(dashed: Bool) {
         model.dashed = dashed
         refresh()
+    }
+
+    /// 进入截图状态：下一次拖出的矩形就是要截的区域。
+    func startShot() {
+        model.shooting = true
+        for view in views {
+            view.current = nil
+            view.selection = nil
+        }
+        setDrawing(true)
+    }
+
+    /// 截下屏幕上这块区域（以主屏左上角为原点）放进剪贴板，然后结束画图。
+    func takeShot(_ area: CGRect) {
+        setDrawing(false)
+        // 先把选框和提示条从屏幕上撤掉，画好的图形留着一起截。
+        for view in views {
+            view.display()
+        }
+        if !CGPreflightScreenCaptureAccess() {
+            CGRequestScreenCaptureAccess()
+            showToast("截图需要「屏幕录制」权限：到 系统设置 → 隐私与安全性 → 屏幕录制 里允许屏幕画笔，再重新打开它", seconds: 6)
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            let task = Process()
+            task.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            let region = String(format: "%.0f,%.0f,%.0f,%.0f", area.minX, area.minY, area.width, area.height)
+            // -x 不放快门声，-c 放进剪贴板，-R 只截这块区域。
+            task.arguments = ["-x", "-c", "-R", region]
+            task.terminationHandler = { process in
+                let ok = process.terminationStatus == 0
+                DispatchQueue.main.async {
+                    AppDelegate.shared?.showToast(ok ? "已复制到剪贴板" : "截图失败，请重试")
+                }
+            }
+            do {
+                try task.run()
+            } catch {
+                self.showToast("截图失败，请重试")
+            }
+        }
+    }
+
+    func showToast(_ text: String, seconds: Double = 1.5) {
+        toastWork?.cancel()
+        model.toast = text
+        refresh()
+        let work = DispatchWorkItem { [weak self] in
+            self?.model.toast = nil
+            self?.refresh()
+        }
+        toastWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
     }
 
     func undo() {
@@ -501,9 +643,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func buildMenu() -> NSMenu {
         let menu = NSMenu()
-        menu.addItem(item("画笔", #selector(menuPen), checked: model.drawing && model.tool == .pen))
-        menu.addItem(item("画箭头", #selector(menuArrow), checked: model.drawing && model.tool == .arrow))
-        menu.addItem(item("画方块", #selector(menuRect), checked: model.drawing && model.tool == .rect))
+        menu.addItem(item("画笔", #selector(menuPen), checked: model.drawing && !model.shooting && model.tool == .pen))
+        menu.addItem(item("画箭头", #selector(menuArrow), checked: model.drawing && !model.shooting && model.tool == .arrow))
+        menu.addItem(item("画方块", #selector(menuRect), checked: model.drawing && !model.shooting && model.tool == .rect))
+        menu.addItem(item("截图（框选区域，复制到剪贴板）", #selector(menuShot), checked: model.drawing && model.shooting))
         if model.drawing {
             menu.addItem(item("结束画图（Esc）", #selector(menuStop)))
         }
@@ -524,7 +667,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(item("撤销上一个", #selector(menuUndo)))
         menu.addItem(item("清空全部", #selector(menuClear)))
         menu.addItem(.separator())
-        let tip = NSMenuItem(title: "快捷键 ⌃⌥A：开始/结束画图", action: nil, keyEquivalent: "")
+        let tip = NSMenuItem(title: "快捷键 ⌃⌥A：开始/结束画图，⌃⌥S：截图", action: nil, keyEquivalent: "")
         tip.isEnabled = false
         menu.addItem(tip)
         menu.addItem(item("退出屏幕画笔", #selector(menuQuit)))
@@ -544,6 +687,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func menuRect() {
         pick(tool: .rect)
         setDrawing(true)
+    }
+
+    @objc private func menuShot() {
+        startShot()
     }
 
     @objc private func menuStop() {
@@ -578,17 +725,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.terminate(nil)
     }
 
-    // MARK: 全局快捷键 ⌃⌥A
+    // MARK: 全局快捷键 ⌃⌥A（开始/结束画图）、⌃⌥S（截图）
 
     private func registerHotKey() {
-        let id = EventHotKeyID(signature: OSType(0x5343_4457), id: 1)
-        _ = RegisterEventHotKey(UInt32(kVK_ANSI_A), UInt32(controlKey | optionKey), id, GetApplicationEventTarget(), 0, &hotKey)
+        let modifiers = UInt32(controlKey | optionKey)
+        let drawID = EventHotKeyID(signature: OSType(0x5343_4457), id: 1)
+        _ = RegisterEventHotKey(UInt32(kVK_ANSI_A), modifiers, drawID, GetApplicationEventTarget(), 0, &hotKey)
+        let shotID = EventHotKeyID(signature: OSType(0x5343_4457), id: 2)
+        _ = RegisterEventHotKey(UInt32(kVK_ANSI_S), modifiers, shotID, GetApplicationEventTarget(), 0, &shotHotKey)
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         _ = InstallEventHandler(
             GetApplicationEventTarget(),
-            { _, _, _ -> OSStatus in
+            { _, event, _ -> OSStatus in
+                var pressed = EventHotKeyID()
+                _ = GetEventParameter(
+                    event,
+                    EventParamName(kEventParamDirectObject),
+                    EventParamType(typeEventHotKeyID),
+                    nil,
+                    MemoryLayout<EventHotKeyID>.size,
+                    nil,
+                    &pressed
+                )
+                let isShot = pressed.id == 2
                 DispatchQueue.main.async {
-                    AppDelegate.shared?.toggleDrawing()
+                    if isShot {
+                        AppDelegate.shared?.startShot()
+                    } else {
+                        AppDelegate.shared?.toggleDrawing()
+                    }
                 }
                 return noErr
             },
