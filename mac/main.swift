@@ -1,8 +1,8 @@
-// ScreenDraw：驻留在菜单栏（屏幕右上角）的屏幕画笔，在屏幕上画箭头和方块。
+// ScreenDraw：驻留在菜单栏（屏幕右上角）的屏幕画笔，在屏幕上随手画、画箭头和方块。
 //
-// 点菜单栏图标 →「画箭头」或「画方块」进入画图，按住鼠标拖动即可；Esc 结束画图。
+// 点菜单栏图标 →「画笔」「画箭头」或「画方块」进入画图，按住鼠标拖动即可；Esc 结束画图。
 // 结束后画好的图形仍留在屏幕上，鼠标可以照常操作下面的程序；「清空全部」把它们去掉。
-// 画图时的按键：A 箭头，R 方块，1 红 2 黄 3 蓝，W 粗细（细/中/粗），D 方块边框虚线/实线，⌘Z 撤销，⌫ 清空，Esc 结束。
+// 画图时的按键：P 画笔，A 箭头，R 方块，1 红 2 黄 3 蓝，W 粗细（细/中/粗），D 方块边框虚线/实线，⌘Z 撤销，⌫ 清空，Esc 结束。
 // 全局快捷键 ⌃⌥A：开始/结束画图。
 
 import Carbon.HIToolbox
@@ -11,6 +11,8 @@ import Cocoa
 enum Tool {
     case arrow
     case rect
+    /// 按住鼠标随手画。
+    case pen
 }
 
 struct Shape {
@@ -22,6 +24,8 @@ struct Shape {
     var dashed: Bool
     /// 画的时候选的粗细（Model.widths 的下标）。
     var widthIndex: Int
+    /// 画笔经过的点（只有画笔用）。
+    var points: [CGPoint] = []
 }
 
 /// 一档粗细：方块边框、箭头线的线宽和箭头头部的最大长度。
@@ -93,6 +97,19 @@ final class OverlayView: NSView {
         s.color.setFill()
         let w = Model.shared.widths[s.widthIndex]
         switch s.tool {
+        case .pen:
+            if s.points.count < 2 {
+                return
+            }
+            let stroke = NSBezierPath()
+            stroke.move(to: s.points[0])
+            for p in s.points.dropFirst() {
+                stroke.line(to: p)
+            }
+            stroke.lineWidth = w.arrow
+            stroke.lineCapStyle = .round
+            stroke.lineJoinStyle = .round
+            stroke.stroke()
         case .rect:
             let r = NSRect(
                 x: min(s.start.x, s.end.x),
@@ -138,9 +155,9 @@ final class OverlayView: NSView {
 
     private func drawHint() {
         let m = Model.shared
-        let tool = m.tool == .arrow ? "箭头" : "方块"
+        let tool = m.tool == .pen ? "画笔" : (m.tool == .arrow ? "箭头" : "方块")
         let style = m.dashed ? "虚线" : "实线"
-        let text = "画图中：\(tool) · \(m.colors[m.colorIndex].name) · \(m.widths[m.widthIndex].name) · 方块\(style)      A 箭头   R 方块   1 红  2 黄  3 蓝   W 粗细   D 虚线/实线   ⌘Z 撤销   ⌫ 清空   Esc 结束"
+        let text = "画图中：\(tool) · \(m.colors[m.colorIndex].name) · \(m.widths[m.widthIndex].name) · 方块\(style)      P 画笔   A 箭头   R 方块   1 红  2 黄  3 蓝   W 粗细   D 虚线/实线   ⌘Z 撤销   ⌫ 清空   Esc 结束"
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 13, weight: .medium),
             .foregroundColor: NSColor.white,
@@ -164,7 +181,7 @@ final class OverlayView: NSView {
         }
         let p = convert(event.locationInWindow, from: nil)
         let pen = m.colors[m.colorIndex]
-        current = Shape(tool: m.tool, start: p, end: p, color: pen.color, colorName: pen.name, dashed: m.dashed, widthIndex: m.widthIndex)
+        current = Shape(tool: m.tool, start: p, end: p, color: pen.color, colorName: pen.name, dashed: m.dashed, widthIndex: m.widthIndex, points: [p])
         needsDisplay = true
     }
 
@@ -172,7 +189,11 @@ final class OverlayView: NSView {
         if current == nil {
             return
         }
-        current?.end = convert(event.locationInWindow, from: nil)
+        let p = convert(event.locationInWindow, from: nil)
+        current?.end = p
+        if current?.tool == .pen, let last = current?.points.last, hypot(p.x - last.x, p.y - last.y) >= 1 {
+            current?.points.append(p)
+        }
         needsDisplay = true
     }
 
@@ -181,14 +202,29 @@ final class OverlayView: NSView {
             return
         }
         shape.end = convert(event.locationInWindow, from: nil)
+        if shape.tool == .pen, let last = shape.points.last, last != shape.end {
+            shape.points.append(shape.end)
+        }
         current = nil
-        // 太小的当作误点，不留图形。
-        if hypot(shape.end.x - shape.start.x, shape.end.y - shape.start.y) >= 5 {
+        // 太小的当作误点，不留图形。画笔看整条线的长度（画个圈时起点终点会重合）。
+        if OverlayView.size(of: shape) >= 5 {
             shapes.append(shape)
             AppDelegate.shared?.history.append(self)
             AppDelegate.shared?.exportShapes()
         }
         needsDisplay = true
+    }
+
+    /// 图形有多大：画笔是走过的路程，箭头和方块是起点到终点的距离。
+    static func size(of s: Shape) -> CGFloat {
+        if s.tool != .pen {
+            return hypot(s.end.x - s.start.x, s.end.y - s.start.y)
+        }
+        var total: CGFloat = 0
+        for i in s.points.indices.dropFirst() {
+            total += hypot(s.points[i].x - s.points[i - 1].x, s.points[i].y - s.points[i - 1].y)
+        }
+        return total
     }
 
     override func keyDown(with event: NSEvent) {
@@ -203,6 +239,8 @@ final class OverlayView: NSView {
             if command {
                 app.undo()
             }
+        case kVK_ANSI_P:
+            app.pick(tool: .pen)
         case kVK_ANSI_A:
             app.pick(tool: .arrow)
         case kVK_ANSI_R:
@@ -408,8 +446,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             let origin = window.frame.origin
             for s in view.shapes {
-                list.append([
-                    "tool": s.tool == .arrow ? "arrow" : "rect",
+                var entry: [String: Any] = [
+                    "tool": s.tool == .pen ? "pen" : (s.tool == .arrow ? "arrow" : "rect"),
                     "color": s.colorName,
                     "dashed": s.dashed,
                     "width": model.widths[s.widthIndex].name,
@@ -417,7 +455,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     "y1": Double(top - (origin.y + s.start.y)),
                     "x2": Double(origin.x + s.end.x),
                     "y2": Double(top - (origin.y + s.end.y)),
-                ])
+                ]
+                if s.tool == .pen {
+                    entry["points"] = s.points.map { [Double(origin.x + $0.x), Double(top - (origin.y + $0.y))] }
+                }
+                list.append(entry)
             }
         }
         let screens: [[String: Any]] = NSScreen.screens.map { screen in
@@ -459,6 +501,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func buildMenu() -> NSMenu {
         let menu = NSMenu()
+        menu.addItem(item("画笔", #selector(menuPen), checked: model.drawing && model.tool == .pen))
         menu.addItem(item("画箭头", #selector(menuArrow), checked: model.drawing && model.tool == .arrow))
         menu.addItem(item("画方块", #selector(menuRect), checked: model.drawing && model.tool == .rect))
         if model.drawing {
@@ -486,6 +529,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(tip)
         menu.addItem(item("退出屏幕画笔", #selector(menuQuit)))
         return menu
+    }
+
+    @objc private func menuPen() {
+        pick(tool: .pen)
+        setDrawing(true)
     }
 
     @objc private func menuArrow() {

@@ -1,8 +1,8 @@
-// ScreenDraw（屏幕画笔）Windows 版：驻留在任务栏右下角的托盘里，在屏幕上画箭头和方块。
+// ScreenDraw（屏幕画笔）Windows 版：驻留在任务栏右下角的托盘里，在屏幕上随手画、画箭头和方块。
 //
-// 点托盘图标 →「画箭头」或「画方块」进入画图，按住鼠标拖动即可；Esc 结束画图。
+// 点托盘图标 →「画笔」「画箭头」或「画方块」进入画图，按住鼠标拖动即可；Esc 结束画图。
 // 结束后画好的图形仍留在屏幕上，鼠标可以照常操作下面的程序；「清空全部」把它们去掉。
-// 画图时的按键：A 箭头，R 方块，1 红 2 黄 3 蓝，W 粗细（细/中/粗），D 方块边框虚线/实线，Ctrl+Z 撤销，Delete 清空，Esc 结束。
+// 画图时的按键：P 画笔，A 箭头，R 方块，1 红 2 黄 3 蓝，W 粗细（细/中/粗），D 方块边框虚线/实线，Ctrl+Z 撤销，Delete 清空，Esc 结束。
 // 全局快捷键 Ctrl+Alt+D：开始/结束画图。
 //
 // 用系统自带的 .NET Framework 编译器即可（C# 5 语法，不需要另装 SDK）：
@@ -23,7 +23,9 @@ namespace ScreenDraw
     enum Tool
     {
         Arrow,
-        Rect
+        Rect,
+        // 按住鼠标随手画。
+        Pen
     }
 
     class Shape
@@ -35,6 +37,27 @@ namespace ScreenDraw
         public bool Dashed;
         // 画的时候选的粗细（State.Widths 的下标）。
         public int WidthIndex;
+        // 画笔经过的点（只有画笔用）。
+        public readonly List<Point> Points = new List<Point>();
+
+        // 图形有多大：画笔是走过的路程，箭头和方块是起点到终点的距离。
+        public double Size()
+        {
+            if (Tool != Tool.Pen)
+            {
+                double dx = End.X - Start.X;
+                double dy = End.Y - Start.Y;
+                return Math.Sqrt(dx * dx + dy * dy);
+            }
+            double total = 0;
+            for (int i = 1; i < Points.Count; i++)
+            {
+                double dx = Points[i].X - Points[i - 1].X;
+                double dy = Points[i].Y - Points[i - 1].Y;
+                total += Math.Sqrt(dx * dx + dy * dy);
+            }
+            return total;
+        }
     }
 
     // 一档粗细：方块边框、箭头线的线宽和箭头头部的最大长度。
@@ -157,6 +180,22 @@ namespace ScreenDraw
         static void Render(Graphics g, Shape s)
         {
             PenWidth w = State.Widths[s.WidthIndex];
+            if (s.Tool == Tool.Pen)
+            {
+                if (s.Points.Count < 2)
+                {
+                    return;
+                }
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                using (Pen pen = new Pen(s.Color, w.Arrow))
+                {
+                    pen.StartCap = LineCap.Round;
+                    pen.EndCap = LineCap.Round;
+                    pen.LineJoin = LineJoin.Round;
+                    g.DrawLines(pen, s.Points.ToArray());
+                }
+                return;
+            }
             if (s.Tool == Tool.Rect)
             {
                 g.SmoothingMode = SmoothingMode.None;
@@ -208,10 +247,10 @@ namespace ScreenDraw
 
         void DrawHint(Graphics g)
         {
-            string tool = State.Tool == Tool.Arrow ? "箭头" : "方块";
+            string tool = State.Tool == Tool.Pen ? "画笔" : (State.Tool == Tool.Arrow ? "箭头" : "方块");
             string style = State.Dashed ? "虚线" : "实线";
             string text = "画图中：" + tool + " · " + State.ColorNames[State.ColorIndex] + " · " + State.Widths[State.WidthIndex].Name + " · 方块" + style
-                + "      A 箭头   R 方块   1 红  2 黄  3 蓝   W 粗细   D 虚线/实线   Ctrl+Z 撤销   Delete 清空   Esc 结束";
+                + "      P 画笔   A 箭头   R 方块   1 红  2 黄  3 蓝   W 粗细   D 虚线/实线   Ctrl+Z 撤销   Delete 清空   Esc 结束";
             Rectangle primary = Screen.PrimaryScreen.Bounds;
             using (Font font = new Font("Microsoft YaHei UI", 10f))
             {
@@ -271,6 +310,7 @@ namespace ScreenDraw
             shape.Color = State.Colors[State.ColorIndex];
             shape.Dashed = State.Dashed;
             shape.WidthIndex = State.WidthIndex;
+            shape.Points.Add(e.Location);
             State.Current = shape;
             app.Canvas.Invalidate();
         }
@@ -282,6 +322,10 @@ namespace ScreenDraw
                 return;
             }
             State.Current.End = e.Location;
+            if (State.Current.Tool == Tool.Pen && State.Current.Points[State.Current.Points.Count - 1] != e.Location)
+            {
+                State.Current.Points.Add(e.Location);
+            }
             app.Canvas.Invalidate();
         }
 
@@ -293,11 +337,13 @@ namespace ScreenDraw
                 return;
             }
             shape.End = e.Location;
+            if (shape.Tool == Tool.Pen && shape.Points[shape.Points.Count - 1] != e.Location)
+            {
+                shape.Points.Add(e.Location);
+            }
             State.Current = null;
-            double dx = shape.End.X - shape.Start.X;
-            double dy = shape.End.Y - shape.Start.Y;
-            // 太小的当作误点，不留图形。
-            if (Math.Sqrt(dx * dx + dy * dy) >= 5)
+            // 太小的当作误点，不留图形。画笔看整条线的长度（画个圈时起点终点会重合）。
+            if (shape.Size() >= 5)
             {
                 State.Shapes.Add(shape);
             }
@@ -318,6 +364,9 @@ namespace ScreenDraw
                     {
                         app.Undo();
                     }
+                    break;
+                case Keys.P:
+                    app.PickTool(Tool.Pen);
                     break;
                 case Keys.A:
                     app.PickTool(Tool.Arrow);
@@ -566,6 +615,7 @@ namespace ScreenDraw
         void BuildMenu()
         {
             menu.Items.Clear();
+            menu.Items.Add(Item("画笔", delegate { PickTool(Tool.Pen); SetDrawing(true); }, State.Drawing && State.Tool == Tool.Pen));
             menu.Items.Add(Item("画箭头", delegate { PickTool(Tool.Arrow); SetDrawing(true); }, State.Drawing && State.Tool == Tool.Arrow));
             menu.Items.Add(Item("画方块", delegate { PickTool(Tool.Rect); SetDrawing(true); }, State.Drawing && State.Tool == Tool.Rect));
             if (State.Drawing)
