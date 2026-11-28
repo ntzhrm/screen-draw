@@ -108,8 +108,6 @@ namespace ScreenDraw
         public static bool Selecting = false;
         public static Point SelStart;
         public static Point SelEnd;
-        // 截完后短暂显示的提示；null 表示不显示。
-        public static string Toast = null;
         public static readonly List<Shape> Shapes = new List<Shape>();
         public static Shape Current = null;
     }
@@ -201,10 +199,6 @@ namespace ScreenDraw
             if (State.Drawing)
             {
                 DrawHint(g);
-            }
-            else if (State.Toast != null)
-            {
-                DrawBanner(g, State.Toast);
             }
         }
 
@@ -349,6 +343,62 @@ namespace ScreenDraw
                 g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
                 g.DrawString(text, font, Brushes.White, x + 14f, y + 6f);
             }
+        }
+    }
+
+    // 截图后的提示：只有文字那么大的小窗口，鼠标穿透、不抢焦点。
+    // 不借用全屏画布来显示，免得全屏窗口重新出现时整个屏幕闪一下。
+    class ToastForm : Form
+    {
+        string text = "";
+
+        public ToastForm()
+        {
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            TopMost = true;
+            BackColor = Color.FromArgb(32, 32, 32);
+            Font = new Font("Microsoft YaHei UI", 10f);
+            Opacity = 0.92;
+            DoubleBuffered = true;
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                cp.ExStyle |= Native.WS_EX_LAYERED | Native.WS_EX_TRANSPARENT | Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE;
+                return cp;
+            }
+        }
+
+        protected override bool ShowWithoutActivation
+        {
+            get { return true; }
+        }
+
+        public void ShowText(string value)
+        {
+            text = value;
+            Size size = TextRenderer.MeasureText(text, Font);
+            Rectangle primary = Screen.PrimaryScreen.Bounds;
+            Bounds = new Rectangle(
+                primary.Left + (primary.Width - size.Width - 28) / 2,
+                primary.Top + 48,
+                size.Width + 28,
+                size.Height + 12);
+            if (!Visible)
+            {
+                Show();
+            }
+            Invalidate();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            TextRenderer.DrawText(e.Graphics, text, Font, new Point(14, 6), Color.White);
         }
     }
 
@@ -554,6 +604,7 @@ namespace ScreenDraw
         readonly NotifyIcon tray = new NotifyIcon();
         readonly ContextMenuStrip menu = new ContextMenuStrip();
         readonly HotKeyWindow hotKey;
+        readonly ToastForm toast = new ToastForm();
         readonly System.Windows.Forms.Timer toastTimer = new System.Windows.Forms.Timer();
 
         public App()
@@ -568,8 +619,7 @@ namespace ScreenDraw
             toastTimer.Tick += delegate
             {
                 toastTimer.Stop();
-                State.Toast = null;
-                RefreshAll();
+                toast.Hide();
             };
             Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
             RefreshAll();
@@ -716,11 +766,10 @@ namespace ScreenDraw
 
         void ShowToast(string text, int milliseconds)
         {
-            State.Toast = text;
             toastTimer.Stop();
+            toast.ShowText(text);
             toastTimer.Interval = milliseconds;
             toastTimer.Start();
-            RefreshAll();
         }
 
         public void Undo()
@@ -742,7 +791,7 @@ namespace ScreenDraw
         // 状态变了：重画画布、托盘图标与菜单。
         void RefreshAll()
         {
-            bool show = State.Drawing || State.Shapes.Count > 0 || State.Toast != null;
+            bool show = State.Drawing || State.Shapes.Count > 0;
             if (show && !Canvas.Visible)
             {
                 Canvas.Show();
